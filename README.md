@@ -31,7 +31,7 @@ ForexFlow lets users work with a simulated trading account and:
 
 ## 🖥️ Core Trading Experience
 
-### Live Market Data
+### Live Market Data & learns
 
 ForexFlow integrates with **Twelve Data** for market information. The application uses live price/OHLC data for charting and trading workflows, with the backend independently validating market prices before accepting trades.
 
