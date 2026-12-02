@@ -8,7 +8,7 @@ It is designed for learning, strategy experimentation, and understanding the mec
 
 ---
 
-## ✨ What ForexFlow Does
+## ✨ What ForexFlow does & don't 
 
 ForexFlow lets users work with a simulated trading account and:
 
