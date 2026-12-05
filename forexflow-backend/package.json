@@ -1,11 +1,12 @@
 {
   "name": "forexflow-backend",
   "version": "1.0.0",
-  "main": "index.js",
+  "main": "src/server.js",
   "scripts": {
     "dev": "node src/server.js",
     "start": "node src/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "verify": "node scripts/verify-api.js",
+    "test": "node scripts/verify-api.js"
   },
   "keywords": [],
   "author": "",

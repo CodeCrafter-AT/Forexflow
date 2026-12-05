@@ -1,71 +1,114 @@
 import React, { useEffect } from 'react';
+import { X, Zap, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { usePortfolio } from '../context/PortfolioContext';
-import { useMarketData } from '../hooks/useMarketData';
 
-const PairWatcher = ({ base, target }) => {
-    const { prices } = useMarketData(base, target, 30); // Polls safely every 30s
-    const { tradeHistory, closeOpenTrade } = usePortfolio();
+const AUTO_DISMISS_MS = 6000;
 
-    useEffect(() => {
-        if (!prices || !prices.mid) return;
+function formatEventNotice(event) {
+  if (!event) return null;
+  const payload = event.payload || {};
 
-        const pairName = `${base}/${target}`;
-        const openTrades = tradeHistory.filter(t => t.status === 'OPEN' && t.pair === pairName);
+  if (event.type === 'AUTOMATION_TRIGGERED') {
+    const pair = payload.pair || 'Market';
+    const signal = payload.signal || 'SIGNAL';
+    const timeframe = payload.timeframe ? ` (${payload.timeframe})` : '';
+    return {
+      tone: 'accent',
+      title: `Automation ${signal}: ${pair}${timeframe}`,
+      message: payload.reason || 'Rule executed server-side.',
+    };
+  }
 
-        openTrades.forEach(trade => {
-            const currentPrice = trade.type === 'BUY' ? prices.bid : prices.ask;
-            // Fallback to mid if spread calculation missing
-            const executePrice = currentPrice || prices.mid;
+  if (event.type === 'TRADE_CLOSED') {
+    const trade = payload.trade || {};
+    const reason = payload.reason || 'CLOSED';
+    const pnl = Number(trade.pnl ?? payload.pnl ?? 0);
+    const pnlStr = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
 
-            if (!executePrice) return;
+    let title = `Trade Closed (${trade.pair || 'Position'})`;
+    let tone = pnl >= 0 ? 'success' : 'danger';
 
-            const isBuy = trade.type === 'BUY';
+    if (reason === 'STOP_LOSS') {
+      title = `Stop Loss Hit (${trade.pair || 'Position'})`;
+      tone = 'danger';
+    } else if (reason === 'TAKE_PROFIT') {
+      title = `Take Profit Hit (${trade.pair || 'Position'})`;
+      tone = 'success';
+    } else if (reason === 'MARGIN_CALL') {
+      title = `Margin Call Liquidation (${trade.pair || 'Position'})`;
+      tone = 'danger';
+    }
 
-            // Check Stop Loss
-            if (trade.stopLoss > 0) {
-                if (isBuy && executePrice <= trade.stopLoss) {
-                    console.warn(`[HEARTBEAT] Stop Loss triggered for ${trade.id} at ${executePrice}`);
-                    closeOpenTrade(trade.id, executePrice);
-                } else if (!isBuy && executePrice >= trade.stopLoss) {
-                    console.warn(`[HEARTBEAT] Stop Loss triggered for ${trade.id} at ${executePrice}`);
-                    closeOpenTrade(trade.id, executePrice);
-                }
-            }
+    return {
+      tone,
+      title,
+      message: `${trade.type || ''} ${trade.lots ? `${trade.lots} lots • ` : ''}Realized PnL: ${pnlStr}`,
+    };
+  }
 
-            // Check Take Profit
-            if (trade.takeProfit > 0) {
-                if (isBuy && executePrice >= trade.takeProfit) {
-                    console.log(`[HEARTBEAT] Take Profit triggered for ${trade.id} at ${executePrice}`);
-                    closeOpenTrade(trade.id, executePrice);
-                } else if (!isBuy && executePrice <= trade.takeProfit) {
-                    console.log(`[HEARTBEAT] Take Profit triggered for ${trade.id} at ${executePrice}`);
-                    closeOpenTrade(trade.id, executePrice);
-                }
-            }
-        });
-    }, [prices, tradeHistory, base, target, closeOpenTrade]);
-
-    return null; // Invisible background watcher
-};
+  return {
+    tone: 'accent',
+    title: event.type || 'Server Event',
+    message: payload.reason || 'Portfolio updated.',
+  };
+}
 
 const GlobalRiskWatcher = () => {
-    const { tradeHistory, user, isLoaded } = usePortfolio();
-    
-    // Only mount watchers if user is fully loaded and logged in
-    if (!user) return null;
+  const { user, lastAutomationEvent, clearAutomationEvent } = usePortfolio();
 
-    const openTrades = tradeHistory.filter(t => t.status === 'OPEN');
-    // Get unique asset pairs that have active trades
-    const uniquePairs = [...new Set(openTrades.map(t => t.pair))];
+  useEffect(() => {
+    if (!lastAutomationEvent) return undefined;
+    const timer = setTimeout(() => {
+      clearAutomationEvent?.();
+    }, AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [lastAutomationEvent, clearAutomationEvent]);
 
-    return (
-        <>
-            {uniquePairs.map(pair => {
-                const [base, target] = pair.split('/');
-                return <PairWatcher key={pair} base={base} target={target} />
-            })}
-        </>
-    );
+  if (!user || !lastAutomationEvent) return null;
+
+  const notice = formatEventNotice(lastAutomationEvent);
+  if (!notice) return null;
+
+  const toneStyles = {
+    success: 'border-emerald-500/40 bg-[#0b1712]/95 text-emerald-300',
+    danger: 'border-rose-500/40 bg-[#180c10]/95 text-rose-300',
+    accent: 'border-indigo-500/40 bg-[#0e101a]/95 text-indigo-300',
+  }[notice.tone];
+
+  const IconComponent =
+    notice.tone === 'success'
+      ? CheckCircle2
+      : notice.tone === 'danger'
+        ? ShieldAlert
+        : Zap;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed bottom-5 right-5 z-50 max-w-sm w-full backdrop-blur-xl border rounded-2xl p-4 shadow-2xl transition-all ${toneStyles}`}
+    >
+      <div className="flex items-start gap-3">
+        <IconComponent className="size-5 shrink-0 mt-0.5" />
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-black uppercase tracking-wider text-white">
+            {notice.title}
+          </p>
+          <p className="text-xs text-slate-300 mt-1 leading-relaxed break-words">
+            {notice.message}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={clearAutomationEvent}
+          aria-label="Dismiss notification"
+          className="text-slate-400 hover:text-white transition-colors p-0.5"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+    </div>
+  );
 };
 
 export default GlobalRiskWatcher;

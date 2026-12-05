@@ -22,18 +22,20 @@ const ProtectedRoute = ({ children }) => {
 };
 
 const AuthBarrier = () => {
-  // If accessing /login whilst tokened, boot out to the application immediately
   const { user, token } = usePortfolio();
   if (user && token) {
-     return <Navigate to="/dashboard" replace />;
+    return <Navigate to="/" replace />;
   }
   return <Login />;
-}
+};
 
-const App = () => {
+const AppShell = () => {
+  const { user, token } = usePortfolio();
+  const isAuthenticated = Boolean(user && token);
+
   return (
-    <PortfolioProvider>
-      <GlobalRiskWatcher />
+    <>
+      {isAuthenticated && <GlobalRiskWatcher />}
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<AuthBarrier />} />
@@ -42,9 +44,17 @@ const App = () => {
           <Route path="/analysis" element={<ProtectedRoute><HistoricalAnalysis /></ProtectedRoute>} />
           <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
           <Route path="/pnl" element={<ProtectedRoute><PnL /></ProtectedRoute>} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />
         </Routes>
       </BrowserRouter>
+    </>
+  );
+};
+
+const App = () => {
+  return (
+    <PortfolioProvider>
+      <AppShell />
     </PortfolioProvider>
   );
 };

@@ -1,13 +1,29 @@
+/**
+ * Global Express error handling middleware.
+ */
 const errorHandler = (err, req, res, next) => {
-    console.error(`[SERVER ERROR]: ${err.stack}`);
+    if (res.headersSent) {
+        return next(err);
+    }
 
-    const statusCode = err.statusCode || 500;
-    res.status(statusCode).json({
-        success: false,
-        message: err.message || "Internal Server Error",
-        // Only show the stack trace in development mode
-        stack: process.env.NODE_ENV === 'development' ? err.stack : {}
-    });
+    const rawStatus = err.statusCode || err.status || 500;
+    const statusCode = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600
+        ? rawStatus
+        : 500;
+
+    if (statusCode >= 500) {
+        console.error(`[SERVER ERROR] ${req.method} ${req.originalUrl}:`, err.stack || err.message);
+    }
+
+    const isProd = process.env.NODE_ENV === 'production';
+    const isSqliteError = typeof err.code === 'string' && err.code.startsWith('SQLITE_');
+
+    let message = err.message || 'Internal Server Error';
+    if (statusCode >= 500 && (isProd || isSqliteError)) {
+        message = 'Internal Server Error';
+    }
+
+    return res.status(statusCode).json({ error: message });
 };
 
 module.exports = errorHandler;

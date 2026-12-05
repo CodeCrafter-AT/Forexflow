@@ -1,52 +1,145 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const db = require('../config/db');
+const { dbAll } = require('../config/db');
+const UserModel = require('../models/userModel');
 
-// In production this should be in .env, but hardcoding for demo local environments
-const JWT_SECRET = process.env.JWT_SECRET || 'vault_secret_key_123';
+function getJwtSecret() {
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+        const err = new Error('JWT_SECRET environment variable is not configured.');
+        err.statusCode = 500;
+        throw err;
+    }
+    return secret;
+}
 
-exports.register = async (req, res) => {
-    const { username, password } = req.body;
-    if (!username || !password) return res.status(400).json({ error: "Username and password required" });
-    
+function signToken(user) {
+    return jwt.sign(
+        { id: user.id, username: user.username },
+        getJwtSecret(),
+        { expiresIn: '24h' }
+    );
+}
+
+function toSafeUser(user) {
+    if (!user) return null;
+    const base = user.active_base || 'EUR';
+    const target = user.active_target || 'USD';
+    return {
+        id: user.id,
+        username: user.username,
+        balance: user.balance,
+        realized_pnl: user.realized_pnl ?? 0.0,
+        leverage: user.leverage ?? 500,
+        active_base: base,
+        active_target: target,
+        activeSymbol: { base, target },
+        created_at: user.created_at,
+    };
+}
+
+async function getUserTrades(userId) {
+    return dbAll(
+        'SELECT * FROM trades WHERE user_id = ? ORDER BY date DESC, rowid DESC',
+        [userId]
+    );
+}
+
+/**
+ * Register a new trading account (/register and /signup).
+ */
+exports.register = async (req, res, next) => {
     try {
-        const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
-        
-        // Give new users the $1,000,000 Whale Balance automatically
-        const starterBalance = 1000000.0;
+        const { username, password } = req.body || {};
 
-        db.run(`INSERT INTO users (username, password, balance) VALUES (?, ?, ?)`, 
-            [username, hashedPassword, starterBalance], function(err) {
-            if (err) {
-                if (err.message.includes("UNIQUE")) return res.status(400).json({ error: "Username already exists." });
-                return res.status(500).json({ error: err.message });
-            }
-            
-            // Create JWT token using the new user's insert ID
-            const token = jwt.sign({ id: this.lastID, username }, JWT_SECRET, { expiresIn: '24h' });
-            res.json({ success: true, token, user: { id: this.lastID, username, balance: starterBalance } });
+        if (typeof username !== 'string' || username.trim().length < 3) {
+            return res.status(400).json({ error: 'Username must be a string with at least 3 characters.' });
+        }
+        if (typeof password !== 'string' || password.length < 4) {
+            return res.status(400).json({ error: 'Password must be a string with at least 4 characters.' });
+        }
+
+        const trimmedUsername = username.trim();
+        const existingUser = await UserModel.getUserByUsername(trimmedUsername);
+        if (existingUser) {
+            return res.status(409).json({ error: 'Username already exists.' });
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+        const createdUser = await UserModel.createUser({
+            username: trimmedUsername,
+            password: hashedPassword,
+            balance: 100000.0,
+            leverage: 500,
+        });
+
+        const token = signToken(createdUser);
+        return res.status(201).json({
+            success: true,
+            token,
+            user: toSafeUser(createdUser),
+            trades: [],
         });
     } catch (err) {
-        res.status(500).json({ error: "Server error during registration." });
+        if (err.code === 'SQLITE_CONSTRAINT' || (err.message && err.message.includes('UNIQUE'))) {
+            return res.status(409).json({ error: 'Username already exists.' });
+        }
+        return next(err);
     }
 };
 
-exports.login = async (req, res) => {
-    const { username, password } = req.body;
-    if (!username || !password) return res.status(400).json({ error: "Username and password required" });
+/**
+ * Authenticate an existing user and return JWT + portfolio trades.
+ */
+exports.login = async (req, res, next) => {
+    try {
+        const { username, password } = req.body || {};
 
-    db.get('SELECT * FROM users WHERE username = ?', [username], async (err, user) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (!user) return res.status(404).json({ error: "User not found." });
-        
-        // Ensure legacy tracer accounts without passwords don't crash the compare sequence
-        if (!user.password) return res.status(400).json({ error: "Legacy account identified. Please register a new Vault Account." });
+        if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+            return res.status(400).json({ error: 'Username and password are required.' });
+        }
+
+        const user = await UserModel.getUserByUsername(username.trim());
+        if (!user || !user.password) {
+            return res.status(401).json({ error: 'Invalid credentials.' });
+        }
 
         const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) return res.status(400).json({ error: "Invalid credentials." });
+        if (!isMatch) {
+            return res.status(401).json({ error: 'Invalid credentials.' });
+        }
 
-        const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '24h' });
-        res.json({ success: true, token, user: { id: user.id, username: user.username, balance: user.balance } });
-    });
+        const token = signToken(user);
+        const trades = await getUserTrades(user.id);
+
+        return res.status(200).json({
+            success: true,
+            token,
+            user: toSafeUser(user),
+            trades,
+        });
+    } catch (err) {
+        return next(err);
+    }
+};
+
+/**
+ * Return the authenticated user's profile and trades.
+ */
+exports.me = async (req, res, next) => {
+    try {
+        const user = await UserModel.getUserById(req.user.id);
+        if (!user) {
+            return res.status(404).json({ error: 'User not found.' });
+        }
+
+        const trades = await getUserTrades(user.id);
+        return res.status(200).json({
+            success: true,
+            user: toSafeUser(user),
+            trades,
+        });
+    } catch (err) {
+        return next(err);
+    }
 };

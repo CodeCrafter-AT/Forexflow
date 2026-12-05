@@ -1,48 +1,58 @@
-import { getContractSize } from './mathHelpers';
+import {
+  getContractSize,
+  getDecimals,
+  getPipMultiplier,
+  normalizePairKey,
+} from './mathHelpers';
 
-// Determine distance mapping based on standard Institutional tick sizes
-const getPipMultiplier = (baseStr, targetStr) => {
-    if (targetStr === 'JPY') return 0.01;
-    if (baseStr === 'BTC') return 1.0; // Crypto distance 1=1
-    if (baseStr === 'XAU') return 0.10; // Gold typical sub-pip difference (or just use 1.0 for ease)
-    return 0.0001; // Standard Forex
-}
+export { getContractSize, getDecimals, getPipMultiplier };
 
+/**
+ * Compute position sizing, margin requirement, pip value, and risk metrics
+ * using the exact margin formula enforced by backend tradeController:
+ * margin = (lots * contractSize * livePrice) / leverage
+ */
 export const calculateTradeStats = (
-    userBalance,
-    activeSymbol,
-    currentLotSize,
-    livePrice,
-    stopLossDistancePips,
-    leverage
+  userBalance,
+  activeSymbol,
+  currentLotSize,
+  livePrice,
+  stopLossDistancePips,
+  leverage = 500
 ) => {
-    const baseStr = activeSymbol.base || activeSymbol.split('/')[0] || 'EUR';
-    const targetStr = activeSymbol.target || activeSymbol.split('/')[1] || 'USD';
-    const contractSize = getContractSize(baseStr);
-    const floatLots = parseFloat(currentLotSize) || 0;
-    
-    // 1. Collateral (Margin)
-    const collateral = (floatLots * contractSize * (livePrice || 1)) / leverage;
+  const pair = normalizePairKey(activeSymbol);
+  const contractSize = getContractSize(pair);
+  const pipUnit = getPipMultiplier(pair);
+  const decimals = getDecimals(pair);
 
-    // 2. Pip Value (Profit per Tick)
-    const pipUnit = getPipMultiplier(baseStr, targetStr);
-    const pipValueNum = floatLots * contractSize * pipUnit;
-    let pipValueStr = `$${pipValueNum.toFixed(2)}`;
+  const floatLots = parseFloat(currentLotSize) || 0;
+  const price = parseFloat(livePrice) || 0;
+  const lev = parseFloat(leverage) || 500;
+  const slPips = parseFloat(stopLossDistancePips) || 0;
+  const balance = parseFloat(userBalance) || 0;
 
-    // 3. Risk Percent (The "Red Zone")
-    // Loss magnitude calculation depending entirely on stop out physical distance
-    const priceDiffLoss = stopLossDistancePips * pipUnit;
-    const moneyAtRisk = floatLots * contractSize * priceDiffLoss;
-    
-    let riskPercent = 0;
-    if (userBalance > 0 && livePrice > 0) {
-        riskPercent = (moneyAtRisk / userBalance) * 100;
-    }
+  // 1. Required Margin (matches backend: (entry * lots * contractSize) / leverage)
+  const margin = price > 0 ? (floatLots * contractSize * price) / lev : 0;
 
-    return {
-        pipValue: pipValueStr,
-        riskPercent: parseFloat(riskPercent.toFixed(2)),
-        collateral: parseFloat(collateral.toFixed(2)),
-        moneyAtRisk: parseFloat(moneyAtRisk.toFixed(2))
-    };
+  // 2. Pip Value (USD per pip for standard USD-quoted pairs)
+  const pipValueNum = floatLots * contractSize * pipUnit;
+  const pipValueStr = `$${pipValueNum.toFixed(2)}`;
+
+  // 3. Risk Percent & Dollar Risk
+  const priceDiffLoss = slPips * pipUnit;
+  const moneyAtRisk = floatLots * contractSize * priceDiffLoss;
+  const riskPercent = balance > 0 && price > 0 ? (moneyAtRisk / balance) * 100 : 0;
+
+  return {
+    pair,
+    contractSize,
+    pipUnit,
+    decimals,
+    pipValue: pipValueStr,
+    pipValueNum: Number(pipValueNum.toFixed(2)),
+    riskPercent: Number(riskPercent.toFixed(2)),
+    collateral: Number(margin.toFixed(2)),
+    margin: Number(margin.toFixed(2)),
+    moneyAtRisk: Number(moneyAtRisk.toFixed(2)),
+  };
 };

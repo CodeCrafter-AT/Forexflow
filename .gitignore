@@ -18,10 +18,13 @@ lerna-debug.log*
 
 # Databases
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 forex.db
 forexflow.sqlite
 database/
+data/
 
 # Build
 dist/
