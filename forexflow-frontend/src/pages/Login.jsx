@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Activity, User, Lock, Eye, EyeOff, AlertCircle, ArrowRight } from 'lucide-react';
@@ -15,6 +15,16 @@ const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [showWakeHint, setShowWakeHint] = useState(false);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setShowWakeHint(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setShowWakeHint(true), 3000);
+    return () => clearTimeout(timer);
+  }, [isLoading]);
 
   const handleModeSwitch = (nextMode) => {
     setMode(nextMode);
@@ -190,6 +200,11 @@ const Login = () => {
             <span>{isLoading ? (isSignup ? 'Creating Account...' : 'Signing In...') : (isSignup ? 'Create Account' : 'Log In')}</span>
             {!isLoading && <ArrowRight className="size-4" />}
           </button>
+          {showWakeHint && (
+            <p className="text-[11px] text-center text-slate-400 pt-1">
+              Waking up the trading server—this can take up to 20–30 seconds on first request...
+            </p>
+          )}
         </form>
       </MotionDiv>
     </div>

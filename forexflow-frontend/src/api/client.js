@@ -48,8 +48,12 @@ export async function apiFetch(path, options = {}) {
 
   const headers = { ...customHeaders };
   const token = getToken();
+  const isAuthCredentialEndpoint =
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/signup') ||
+    path.startsWith('/api/auth/register');
 
-  if (token && !headers.Authorization && !headers.authorization) {
+  if (token && !isAuthCredentialEndpoint && !headers.Authorization && !headers.authorization) {
     headers.Authorization = `Bearer ${token}`;
   }
 
@@ -75,11 +79,42 @@ export async function apiFetch(path, options = {}) {
     ? path
     : `${API_BASE}${path}`;
 
-  const res = await fetch(url, {
-    ...restOptions,
-    headers,
-    ...(body !== undefined ? { body } : {}),
-  });
+  const method = String(restOptions.method || 'GET').toUpperCase();
+  const canRetryColdStart =
+    method === 'GET' || isAuthCredentialEndpoint || Boolean(headers['X-Idempotency-Key'] || headers['x-idempotency-key']);
+  const maxAttempts = canRetryColdStart ? 2 : 1;
+
+  let res;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 35000) : null;
+    try {
+      res = await fetch(url, {
+        ...restOptions,
+        headers,
+        ...(controller && !restOptions.signal ? { signal: controller.signal } : {}),
+        ...(body !== undefined ? { body } : {}),
+      });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      break;
+    } catch (networkErr) {
+      if (attempt < maxAttempts && !restOptions.signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      if (networkErr?.name === 'AbortError') {
+        throw new Error('Request timed out while waiting for the server. Please try again.');
+      }
+      throw new Error(
+        'Unable to reach the trading server (it may be waking up from sleep). Please wait a few seconds and try again.'
+      );
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
 
   const contentType = res.headers.get('content-type') || '';
   const isJson = contentType.includes('application/json');
